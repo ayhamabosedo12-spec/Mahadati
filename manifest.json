@@ -1,0 +1,22 @@
+{
+  "name": "محاضرتي",
+  "short_name": "محاضرتي",
+  "description": "منصة محاضرتي التعليمية الذكية لتسجيل المحاضرات وتلخيصها",
+  "start_url": "/My-lecture/",
+  "scope": "/My-lecture/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
