@@ -30,9 +30,21 @@ jobs:
           echo "$ANDROID_SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 
-      - name: Create WebView Android project
+      - name: Create WebView + Vosk Android project
         run: |
-          mkdir -p app/src/main/java/com/mahadarti/app app/src/main/res/layout app/src/main/res/values
+          set -e
+          mkdir -p app/src/main/java/com/mahadarti/app app/src/main/res/layout app/src/main/res/values app/src/main/assets/model
+          if [ -f mahadati-vosk.zip ]; then
+            unzip -q mahadati-vosk.zip -d /tmp/vosk-tmp
+            if [ -d /tmp/vosk-tmp/am ]; then
+              cp -r /tmp/vosk-tmp/* app/src/main/assets/model/
+            else
+              SUBDIR=$(find /tmp/vosk-tmp -maxdepth 2 -type d -name "am" | head -n 1 | xargs dirname)
+              if [ -n "$SUBDIR" ]; then
+                cp -r "$SUBDIR"/* app/src/main/assets/model/
+              fi
+            fi
+          fi
           cat << 'EOF' > settings.gradle
           pluginManagement {
             repositories {
@@ -78,6 +90,9 @@ jobs:
               release { minifyEnabled false }
             }
           }
+          dependencies {
+            implementation 'com.alphacephei:vosk-android:0.3.47'
+          }
           EOF
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <resources>
@@ -108,19 +123,33 @@ jobs:
           EOF
           cat << 'EOF' > app/src/main/java/com/mahadarti/app/MainActivity.java
           package com.mahadarti.app;
+          import android.Manifest;
           import android.app.Activity;
+          import android.content.pm.PackageManager;
           import android.os.Bundle;
           import android.webkit.PermissionRequest;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+          import org.vosk.Model;
+          import org.vosk.Recognizer;
+          import org.vosk.android.RecognitionListener;
+          import org.vosk.android.SpeechService;
+          import org.vosk.android.StorageService;
 
-          public class MainActivity extends Activity {
+          public class MainActivity extends Activity implements RecognitionListener {
+            private SpeechService speechService;
+
             @Override
             protected void onCreate(Bundle savedInstanceState) {
               super.onCreate(savedInstanceState);
               setContentView(R.layout.activity_main);
+
+              if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+              }
+
               WebView webView = findViewById(R.id.webview);
               WebSettings s = webView.getSettings();
               s.setJavaScriptEnabled(true);
@@ -134,6 +163,32 @@ jobs:
                 }
               });
               webView.loadUrl("https://ayhamabosedo12-spec.github.io/My-lecture/");
+
+              StorageService.unpack(this, "model", "model",
+                model -> {
+                  try {
+                    Recognizer rec = new Recognizer(model, 16000.0f);
+                    speechService = new SpeechService(rec, 16000.0f);
+                    speechService.startListening(this);
+                  } catch (Exception ignored) {}
+                },
+                err -> {}
+              );
+            }
+
+            @Override public void onPartialResult(String hypothesis) {}
+            @Override public void onResult(String hypothesis) {}
+            @Override public void onFinalResult(String hypothesis) {}
+            @Override public void onError(Exception exception) {}
+            @Override public void onTimeout() {}
+
+            @Override
+            protected void onDestroy() {
+              super.onDestroy();
+              if (speechService != null) {
+                speechService.stop();
+                speechService.shutdown();
+              }
             }
           }
           EOF
