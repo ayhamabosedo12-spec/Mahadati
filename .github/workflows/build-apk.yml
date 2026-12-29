@@ -1,0 +1,232 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        run: |
+          set -e
+          ANDROID_SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
+          curl -sSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmd-extract
+          mv /tmp/cmd-extract/cmdline-tools "$ANDROID_SDK_ROOT/cmdline-tools/latest"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+
+      - name: Create WebView + Vosk Android project
+        run: |
+          set -e
+          mkdir -p app/src/main/java/com/mahadarti/app \
+            app/src/main/res/layout \
+            app/src/main/res/values \
+            app/src/main/res/mipmap-mdpi \
+            app/src/main/res/mipmap-hdpi \
+            app/src/main/res/mipmap-xhdpi \
+            app/src/main/res/mipmap-xxhdpi \
+            app/src/main/res/mipmap-xxxhdpi \
+            app/src/main/assets/model
+
+          if [ -f 1798555302162.jpg ]; then
+            for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+              cp 1798555302162.jpg "app/src/main/res/mipmap-$d/ic_launcher.png"
+              cp 1798555302162.jpg "app/src/main/res/mipmap-$d/ic_launcher_round.png"
+            done
+          fi
+
+          if [ -f mahadati-vosk.zip ]; then
+            unzip -q mahadati-vosk.zip -d /tmp/vosk-tmp
+            if [ -d /tmp/vosk-tmp/am ]; then
+              cp -r /tmp/vosk-tmp/* app/src/main/assets/model/
+            else
+              SUBDIR=$(find /tmp/vosk-tmp -maxdepth 2 -type d -name "am" | head -n 1 | xargs dirname || true)
+              if [ -n "$SUBDIR" ]; then
+                cp -r "$SUBDIR"/* app/src/main/assets/model/
+              fi
+            fi
+          fi
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+            repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          rootProject.name = "Mahadarti"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+            id 'com.android.application' version '8.2.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+            id 'com.android.application'
+          }
+          android {
+            namespace "com.mahadarti.app"
+            compileSdk 34
+            defaultConfig {
+              applicationId "com.mahadarti.app"
+              minSdk 24
+              targetSdk 34
+              versionCode 1
+              versionName "1.0"
+            }
+            buildTypes {
+              release { minifyEnabled false }
+            }
+          }
+          dependencies {
+            implementation 'com.alphacephei:vosk-android:0.3.47'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <resources>
+            <string name="app_name">محاضرتي</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/activity_main.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <WebView xmlns:android="http://schemas.android.com/apk/res/android"
+            android:id="@+id/webview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.RECORD_AUDIO" />
+            <application
+              android:label="@string/app_name"
+              android:icon="@mipmap/ic_launcher"
+              android:roundIcon="@mipmap/ic_launcher_round"
+              android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
+              android:usesCleartextTraffic="true">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/mahadarti/app/MainActivity.java
+          package com.mahadarti.app;
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import org.vosk.Model;
+          import org.vosk.Recognizer;
+          import org.vosk.android.RecognitionListener;
+          import org.vosk.android.SpeechService;
+          import org.vosk.android.StorageService;
+
+          public class MainActivity extends Activity implements RecognitionListener {
+            private SpeechService speechService;
+
+            @Override
+            protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              setContentView(R.layout.activity_main);
+
+              if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+              }
+
+              WebView webView = findViewById(R.id.webview);
+              WebSettings s = webView.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              webView.setWebViewClient(new WebViewClient());
+              webView.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public void onPermissionRequest(PermissionRequest request) {
+                  request.grant(request.getResources());
+                }
+              });
+              webView.loadUrl("https://ayhamabosedo12-spec.github.io/My-lecture/");
+
+              StorageService.unpack(this, "model", "model",
+                model -> {
+                  try {
+                    Recognizer rec = new Recognizer(model, 16000.0f);
+                    speechService = new SpeechService(rec, 16000.0f);
+                    speechService.startListening(this);
+                  } catch (Exception ignored) {}
+                },
+                err -> {}
+              );
+            }
+
+            @Override public void onPartialResult(String hypothesis) {}
+            @Override public void onResult(String hypothesis) {}
+            @Override public void onFinalResult(String hypothesis) {}
+            @Override public void onError(Exception exception) {}
+            @Override public void onTimeout() {}
+
+            @Override
+            protected void onDestroy() {
+              super.onDestroy();
+              if (speechService != null) {
+                speechService.stop();
+                speechService.shutdown();
+              }
+            }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mahadarti-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
